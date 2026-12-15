@@ -29,6 +29,8 @@ func (s *ShopTypeService) List(ctx context.Context) ([]model.ShopType, error) {
 		}
 	}
 	var list []model.ShopType
+	// 按展示顺序查询全部商铺类型。
+	// SELECT * FROM tb_shop_type ORDER BY sort ASC;
 	if err := s.db.WithContext(ctx).Order("sort ASC").Find(&list).Error; err != nil {
 		return nil, err
 	}

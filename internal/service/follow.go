@@ -24,15 +24,23 @@ func NewFollowService(db *gorm.DB, rdb *redis.Client, us *UserService) *FollowSe
 // Follow 关注/取关某人
 func (s *FollowService) Follow(ctx context.Context, userID, followUserID uint64, isFollow bool) error {
 	key := constants.FollowKey + strconv.FormatUint(userID, 10)
+	// BEGIN; 开启事务。
+	// COMMIT; 回调返回 nil 时提交。
+	// ROLLBACK; 回调返回错误时回滚。
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if isFollow {
 			follow := model.Follow{UserID: userID, FollowUserID: followUserID}
+			// 先查询关注关系，仅在不存在时插入。
+			// SELECT * FROM tb_follow WHERE user_id = ? AND follow_user_id = ? ORDER BY id ASC LIMIT 1;
+			// INSERT INTO tb_follow (user_id, follow_user_id, create_time) VALUES (?, ?, ?);
 			if err := tx.Where("user_id = ? AND follow_user_id = ?", userID, followUserID).
 				FirstOrCreate(&follow).Error; err != nil { //已关注:First 未关注:Create
 				return err
 			}
 			return s.rdb.SAdd(ctx, key, followUserID).Err() //存入集合
 		}
+		// 取消关注，删除对应的关注关系。
+		// DELETE FROM tb_follow WHERE user_id = ? AND follow_user_id = ?;
 		if err := tx.Where("user_id = ? AND follow_user_id = ?", userID, followUserID).Delete(&model.Follow{}).Error; err != nil {
 			return err
 		}
@@ -43,6 +51,8 @@ func (s *FollowService) Follow(ctx context.Context, userID, followUserID uint64,
 // IsFollow 查看是否关注
 func (s *FollowService) IsFollow(ctx context.Context, userID, followUserID uint64) (bool, error) {
 	var count int64
+	// 统计匹配的关注记录，判断是否已关注。
+	// SELECT COUNT(*) FROM tb_follow WHERE user_id = ? AND follow_user_id = ?;
 	if err := s.db.WithContext(ctx).
 		Model(&model.Follow{}).
 		Where("user_id = ? AND follow_user_id = ?", userID, followUserID).

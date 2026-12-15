@@ -32,6 +32,8 @@ func New(cfg *config.Config) (*App, error) {
 	gin.SetMode(cfg.Server.Mode) //设置Gin运行模式:debug模式
 
 	// === 1. GORM ===
+	// MySQL 驱动初始化时查询服务器版本。
+	// SELECT VERSION();
 	gormDB, err := gorm.Open(mysql.Open(cfg.MySQL.DSN), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Info),
 	})

@@ -99,6 +99,8 @@ func (s *ShopService) GetByID(ctx context.Context, id uint64) (*model.Shop, erro
 	}
 	//doublecheck确认缓存真的没有才查库
 	var shop model.Shop
+	// 缓存未命中，按主键查询商铺。
+	// SELECT * FROM tb_shop WHERE id = ? ORDER BY id ASC LIMIT 1;
 	if err := s.db.WithContext(ctx).First(&shop, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			_ = s.rdb.Set(ctx, key, "", constants.CacheNullTTL).Err() //数据库无数据->防止缓存穿透-redis缓存空对象
@@ -113,6 +115,14 @@ func (s *ShopService) GetByID(ctx context.Context, id uint64) (*model.Shop, erro
 
 // 创建商铺
 func (s *ShopService) Create(ctx context.Context, shop *model.Shop) error {
+	// BEGIN; GORM 默认开启写事务。
+	// 新增商铺。若指定非零主键，列和值末尾追加 id 和对应占位符。
+	// INSERT INTO tb_shop
+	//   (name, type_id, images, area, address, x, y, avg_price, sold, comments, score, open_hours,
+	//    create_time, update_time)
+	// VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+	// COMMIT; 写入成功时提交。
+	// ROLLBACK; 写入失败时回滚。
 	return s.db.WithContext(ctx).Create(shop).Error
 }
 
@@ -122,7 +132,14 @@ func (s *ShopService) Update(ctx context.Context, shop *model.Shop) error {
 		return errors.New("店铺id不能为空")
 	}
 	//事务操作:一旦缓存删不掉就把数据库改动一起撤销
+	// BEGIN; 开启事务。
+	// COMMIT; 回调返回 nil 时提交。
+	// ROLLBACK; 回调返回错误时回滚。
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error { //transaction事务操作(用tx而不是db)/任何err都会回滚事务,返回nil提交事务
+		// 按主键更新商铺。下列 SET 仅保留非零字段，update_time 由 GORM 自动填充。
+		// UPDATE tb_shop SET id = ?, name = ?, type_id = ?, images = ?, area = ?, address = ?,
+		//   x = ?, y = ?, avg_price = ?, sold = ?, comments = ?, score = ?, open_hours = ?,
+		//   create_time = ?, update_time = ? WHERE id = ?;
 		if err := tx.Model(&model.Shop{}).Where("id = ?", shop.ID).Updates(shop).Error; err != nil { //参考gorm-update:批量更新
 			return err
 		}
@@ -136,6 +153,8 @@ func (s *ShopService) PageByType(ctx context.Context, typeID uint64, current int
 		current = 1
 	}
 	var shops []model.Shop
+	// 按类型分页查询商铺，偏移量为 (current - 1) × DefaultPageSize。
+	// SELECT * FROM tb_shop WHERE type_id = ? LIMIT ? OFFSET ?;
 	err := s.db.WithContext(ctx).Where("type_id = ?", typeID).
 		Offset((current - 1) * constants.DefaultPageSize). //Offset 请指定在开始返回记录之前要跳过的数量
 		Limit(constants.DefaultPageSize).Find(&shops).Error
@@ -147,6 +166,10 @@ func (s *ShopService) PageByName(ctx context.Context, name string, current int) 
 		current = 1
 	}
 	var shops []model.Shop
+	// 按名称分页查询商铺，偏移量为 (current - 1) × MaxPageSize。
+	// 名称为空时不筛选，否则 LIKE 参数为 %名称%。
+	// SELECT * FROM tb_shop LIMIT ? OFFSET ?;
+	// SELECT * FROM tb_shop WHERE name LIKE ? LIMIT ? OFFSET ?;
 	q := s.db.WithContext(ctx)
 	if name != "" {
 		q = q.Where("name LIKE ?", fmt.Sprintf("%%%s%%", name)) //支持模糊查询
@@ -159,6 +182,8 @@ func (s *ShopService) PageByName(ctx context.Context, name string, current int) 
 // 对应教程里的 loadShopData()，只需在初始化/修复时跑一次，多次执行是幂等(幂等:对于同一个操作,执行一次和执行多次效果是相同的)的。
 func (s *ShopService) LoadShopGeoData(ctx context.Context) error {
 	var shops []model.Shop
+	// 读取全部商铺，用于初始化地理位置索引。
+	// SELECT * FROM tb_shop;
 	if err := s.db.WithContext(ctx).Find(&shops).Error; err != nil {
 		return err
 	}
@@ -235,6 +260,8 @@ func (s *ShopService) PageByTypeWithGeo(ctx context.Context, typeID uint64, curr
 	}
 
 	var shops []model.Shop
+	// 批量查询附近商铺，每个 ID 对应一个占位符，随后按距离顺序重排。
+	// SELECT * FROM tb_shop WHERE id IN (?, ...);
 	if err := s.db.WithContext(ctx).Where("id IN ?", ids).Find(&shops).Error; err != nil {
 		return nil, err
 	}

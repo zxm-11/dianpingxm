@@ -125,26 +125,39 @@ func (s *VoucherOrderService) StartConsumer(ctx context.Context, reader *kafka.R
 
 // CreateVoucherOrder 查看此用户是否下单/扣减秒杀券库存/写入订单记录
 func (s *VoucherOrderService) CreateVoucherOrder(ctx context.Context, order *model.VoucherOrder) error {
+	// BEGIN; 开启事务。
+	// COMMIT; 回调返回 nil 时提交。
+	// ROLLBACK; 回调返回错误时回滚。
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var count int64
-		//查看此用户是否下单
+		// 查询该用户购买此券的订单数。
+		// SELECT COUNT(*) FROM tb_voucher_order
+		// WHERE user_id = ? AND voucher_id = ?;
 		if err := tx.Model(&model.VoucherOrder{}).Where("user_id = ? AND voucher_id = ?", order.UserID, order.VoucherID).Count(&count).Error; err != nil {
 			return err
 		}
 		if count > 0 {
 			return ErrSeckillDuplicateOrder
 		}
-		//扣减秒杀券库存
+		// 仅在有库存时扣减一张秒杀券。
+		// UPDATE tb_seckill_voucher
+		// SET stock = stock - 1
+		// WHERE voucher_id = ? AND stock > 0;
 		res := tx.Model(&model.SeckillVoucher{}).
 			Where("voucher_id = ? AND stock > 0", order.VoucherID).
 			UpdateColumn("stock", gorm.Expr("stock - 1")) //stock>0+Update行级锁 兜底保证不会出现超卖问题(库存扣减到负数)
 		if res.Error != nil {
 			return res.Error
 		}
+		// RowsAffected 为 0 表示没有符合条件的记录，秒杀券不存在或库存不足。
 		if res.RowsAffected == 0 {
 			return ErrSeckillStockNotEnough
 		}
-		//写入订单记录
+		// 写入订单记录。
+		// INSERT INTO tb_voucher_order
+		//   (user_id, voucher_id, pay_type, status, create_time,
+		//    pay_time, use_time, refund_time, update_time, id)
+		// VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 		return tx.Create(order).Error
 	})
 }

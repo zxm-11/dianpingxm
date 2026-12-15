@@ -27,12 +27,21 @@ func NewBlogService(db *gorm.DB, rdb *redis.Client, us *UserService) *BlogServic
 // 写探店博客
 func (s *BlogService) Save(ctx context.Context, blog *model.Blog, userID uint64) error {
 	blog.UserID = userID
+	// BEGIN; 开启事务。
+	// COMMIT; 回调返回 nil 时提交。
+	// ROLLBACK; 回调返回错误时回滚。
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 写入博客。若指定非零主键，列和值末尾追加 id 和对应占位符。
+		// INSERT INTO tb_blog
+		//   (shop_id, user_id, title, images, content, liked, comments, create_time, update_time)
+		// VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 		if err := tx.Create(blog).Error; err != nil {
 			return err
 		}
 		//feed流 推送给粉丝(推模式(写扩散))
 		var follows []model.Follow //反查出粉丝
+		// 查询作者的粉丝，用于推送新博客。
+		// SELECT * FROM tb_follow WHERE follow_user_id = ?;
 		if err := tx.Where("follow_user_id = ?", userID).Find(&follows).Error; err != nil {
 			return err
 		}
@@ -51,7 +60,8 @@ func (s *BlogService) QueryHot(ctx context.Context, current int, viewerID uint64
 		current = 1
 	}
 	var blogs []model.Blog
-	// select * from `tb_blogs` order by liked desc limit 10 offset 10*(current-1) --> (OFFSET = (页码 - 1) × 每页条数)
+	// 按点赞数降序分页，偏移量为 (current - 1) × MaxPageSize。
+	// SELECT * FROM tb_blog ORDER BY liked DESC LIMIT ? OFFSET ?;
 	if err := s.db.WithContext(ctx).
 		Order("liked DESC").
 		Offset((current - 1) * constants.MaxPageSize).
@@ -65,6 +75,8 @@ func (s *BlogService) QueryHot(ctx context.Context, current int, viewerID uint64
 // 查看探店博客(通过blog id查看)
 func (s *BlogService) QueryByID(ctx context.Context, id uint64, viewerID uint64) (*model.Blog, error) {
 	var blog model.Blog
+	// 按主键查询博客。
+	// SELECT * FROM tb_blog WHERE id = ? ORDER BY id ASC LIMIT 1;
 	if err := s.db.WithContext(ctx).First(&blog, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -87,8 +99,13 @@ func (s *BlogService) Like(ctx context.Context, blogID uint64, userID uint64) er
 		return err
 	}
 	isLiked := err == nil
+	// BEGIN; 开启事务。
+	// COMMIT; 回调返回 nil 时提交。
+	// ROLLBACK; 回调返回错误时回滚。
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if !isLiked {
+			// 首次点赞，点赞数加一。
+			// UPDATE tb_blog SET liked = liked + 1 WHERE id = ?;
 			res := tx.Model(&model.Blog{}).Where("id = ?", blogID).UpdateColumn("liked", gorm.Expr("liked + 1"))
 			if res.Error != nil {
 				return res.Error
@@ -98,7 +115,8 @@ func (s *BlogService) Like(ctx context.Context, blogID uint64, userID uint64) er
 			}
 			return s.rdb.ZAdd(ctx, key, redis.Z{Score: float64(time.Now().UnixMilli()), Member: member}).Err()
 		}
-		//isliked == true  取消点赞
+		// 取消点赞，点赞数减一。
+		// UPDATE tb_blog SET liked = liked - 1 WHERE id = ?;
 		res := tx.Model(&model.Blog{}).Where("id = ?", blogID).UpdateColumn("liked", gorm.Expr("liked - 1"))
 		if res.Error != nil {
 			return res.Error
@@ -145,6 +163,8 @@ func (s *BlogService) QueryByUser(ctx context.Context, userID uint64, current in
 		current = 1
 	}
 	var blogs []model.Blog
+	// 按发布时间倒序分页查询作者的博客，偏移量为 (current - 1) × MaxPageSize。
+	// SELECT * FROM tb_blog WHERE user_id = ? ORDER BY create_time DESC LIMIT ? OFFSET ?;
 	if err := s.db.WithContext(ctx).
 		Where("user_id = ?", userID).
 		Order("create_time DESC").
@@ -210,6 +230,8 @@ func (s *BlogService) blogsByIDs(ctx context.Context, ids []uint64, viewerID uin
 		return []model.Blog{}, nil
 	}
 	var blogs []model.Blog
+	// 批量查询博客，每个 ID 对应一个占位符，随后按关注流顺序重排。
+	// SELECT * FROM tb_blog WHERE id IN (?, ...);
 	if err := s.db.WithContext(ctx).Where("id IN ?", ids).Find(&blogs).Error; err != nil {
 		return nil, err
 	}

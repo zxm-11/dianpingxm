@@ -57,11 +57,19 @@ func (s *UserService) Login(ctx context.Context, phone, code string) (string, er
 	}
 
 	var user model.User
+	// 按手机号查询登录用户。
+	// SELECT * FROM tb_user WHERE phone = ? ORDER BY id ASC LIMIT 1;
 	if err := s.db.WithContext(ctx).Where("phone = ?", phone).First(&user).Error; err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) { //first,last,take查不到会返回ErrRecordNotFound错误而 find会返回空值
 			return "", err
 		}
 		user = model.User{Phone: phone, NickName: constants.UserNickPrefx + uuid.NewString()[:12]}
+		// BEGIN; GORM 默认开启写事务。
+		// 首次登录时创建用户。
+		// INSERT INTO tb_user (phone, password, nick_name, icon, create_time, update_time)
+		// VALUES (?, ?, ?, ?, ?, ?);
+		// COMMIT; 写入成功时提交。
+		// ROLLBACK; 写入失败时回滚。
 		if err := s.db.WithContext(ctx).Create(&user).Error; err != nil {
 			return "", err
 		}
@@ -95,6 +103,8 @@ func (s *UserService) Logout(ctx context.Context, token string) error {
 // 获取指定用户全部信息
 func (s *UserService) GetInfo(ctx context.Context, id uint64) (*model.UserInfo, error) {
 	var info model.UserInfo
+	// 按用户 ID 查询详细资料。
+	// SELECT * FROM tb_user_info WHERE user_id = ? ORDER BY user_id ASC LIMIT 1;
 	if err := s.db.WithContext(ctx).First(&info, "user_id = ?", id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -107,6 +117,8 @@ func (s *UserService) GetInfo(ctx context.Context, id uint64) (*model.UserInfo, 
 // 获取用户视图(1)
 func (s *UserService) GetUserView(ctx context.Context, id uint64) (model.UserView, error) {
 	var user model.User
+	// 读取用户记录，用于构建公开信息视图。
+	// SELECT * FROM tb_user WHERE id = ? ORDER BY id ASC LIMIT 1;
 	if err := s.db.WithContext(ctx).First(&user, id).Error; err != nil {
 		return model.UserView{}, err
 	}
@@ -124,7 +136,8 @@ func (s *UserService) UsersByIDs(ctx context.Context, ids []uint64) (map[uint64]
 		return map[uint64]model.UserView{}, nil
 	}
 	var users []model.User
-	//select * from `tb_user` where id in (ids)
+	// 批量查询用户，每个 ID 对应一个占位符。
+	// SELECT * FROM tb_user WHERE id IN (?, ...);
 	if err := s.db.WithContext(ctx).
 		Where("id IN ?", ids).
 		Find(&users).Error; err != nil {
