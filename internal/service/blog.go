@@ -184,21 +184,26 @@ func (s *BlogService) QueryFeed(ctx context.Context, userID uint64, max int64, o
 		return model.ScrollResult{List: []model.Blog{}, MinTime: 0, Offset: 0}, err
 	}
 	ids := make([]uint64, 0, len(items))
-	minTime := int64(items[0].Score)
-	newOffset := int64(1)
-	for i, item := range items {
+	maxTime := int64(items[0].Score)
+	minTime := maxTime
+	minTimeCount := int64(0)
+	for _, item := range items {
 		id, err := strconv.ParseUint(fmt.Sprint(item.Member), 10, 64)
 		if err == nil {
 			ids = append(ids, id)
 		}
 		score := int64(item.Score)
-		//offset偏移量:下一个时间戳区间跳过offset条,(跳过‘重复时间已经读取过的’ )
-		if i == 0 || score < minTime {
+		if score < minTime {
 			minTime = score
-			newOffset = 1
+			minTimeCount = 1
 		} else if score == minTime {
-			newOffset++
+			minTimeCount++
 		}
+	}
+	newOffset := minTimeCount
+	if minTime == maxTime {
+		// 同一时间戳尚未翻页完时，累计该时间戳已读取的条数。
+		newOffset += offset
 	}
 	blogs, err := s.blogsByIDs(ctx, ids, userID)
 	if err != nil {
