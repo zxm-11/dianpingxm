@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"strconv"
 	"time"
 
@@ -25,6 +26,14 @@ type ShopService struct {
 
 func NewShopService(db *gorm.DB, rdb *redis.Client) *ShopService {
 	return &ShopService{db: db, rdb: rdb}
+}
+
+// 每次回填独立抽取偏移，错开集中到期时间；空值用较短窗口，减少新商铺不可见的时间。
+func shopCacheTTL(found bool, draw func(time.Duration) time.Duration) time.Duration {
+	if !found {
+		return constants.CacheNullTTL + draw(30*time.Second)
+	}
+	return constants.CacheShopTTL + draw(5*time.Minute)
 }
 
 // 项目精华之一:分布式锁/缓存击穿/缓存穿透
@@ -103,13 +112,13 @@ func (s *ShopService) GetByID(ctx context.Context, id uint64) (*model.Shop, erro
 	// SELECT * FROM tb_shop WHERE id = ? ORDER BY id ASC LIMIT 1;
 	if err := s.db.WithContext(ctx).First(&shop, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			_ = s.rdb.Set(ctx, key, "", constants.CacheNullTTL).Err() //数据库无数据->防止缓存穿透-redis缓存空对象
+			_ = s.rdb.Set(ctx, key, "", shopCacheTTL(false, rand.N)).Err() //数据库无数据->防止缓存穿透-redis缓存空对象
 			return nil, nil
 		}
 		return nil, err
 	}
 	bytes, _ := json.Marshal(shop)
-	_ = s.rdb.Set(ctx, key, bytes, constants.CacheShopTTL).Err()
+	_ = s.rdb.Set(ctx, key, bytes, shopCacheTTL(true, rand.N)).Err()
 	return &shop, nil
 }
 
